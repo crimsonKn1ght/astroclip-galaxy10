@@ -2,6 +2,7 @@
 # Build the data first:  python scripts/build_galaxy_trainset.py --output-dir datasets/galaxy10_llava
 # Then train:            python train.py --config configs/pretrain_astro.yaml
 vision_encoder:
+  type: clip
   model_name: openai/clip-vit-large-patch14
   select_layer: -2
   select_feature: patch
