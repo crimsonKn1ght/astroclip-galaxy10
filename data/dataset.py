@@ -1,13 +1,13 @@
 import json
 import os
 import logging
-from typing import Dict
+from typing import Any, Dict
 
 import torch
 from torch.utils.data import Dataset
-from transformers import PreTrainedTokenizer, CLIPImageProcessor
+from transformers import PreTrainedTokenizer
 
-from .image_processing import load_and_process_image
+from .image_processing import load_and_process_image, processor_image_size
 from .conversation import tokenize_conversation
 
 logger = logging.getLogger(__name__)
@@ -20,7 +20,7 @@ class LLaVAPretrainDataset(Dataset):
         data_path: str,
         image_dir: str,
         tokenizer: PreTrainedTokenizer,
-        image_processor: CLIPImageProcessor,
+        image_processor: Any,
         image_token_id: int,
         max_length: int = 2048,
     ):
@@ -30,6 +30,7 @@ class LLaVAPretrainDataset(Dataset):
         self.image_dir = image_dir
         self.tokenizer = tokenizer
         self.image_processor = image_processor
+        self.image_size = processor_image_size(image_processor)
         self.image_token_id = image_token_id
         self.max_length = max_length
 
@@ -72,7 +73,7 @@ class LLaVAPretrainDataset(Dataset):
     def _get_dummy_sample(self) -> Dict[str, torch.Tensor]:
         dummy_ids = torch.zeros(1, dtype=torch.long)
         dummy_labels = torch.full((1,), -100, dtype=torch.long)
-        dummy_image = torch.zeros(3, 224, 224)
+        dummy_image = torch.zeros(3, self.image_size, self.image_size)
         return {
             "input_ids": dummy_ids,
             "labels": dummy_labels,

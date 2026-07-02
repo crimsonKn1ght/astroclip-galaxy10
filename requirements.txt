@@ -8,9 +8,16 @@ pyyaml>=6.0
 tqdm>=4.66.0
 safetensors>=0.4.0
 peft>=0.11.0          # Stage-2 LoRA fine-tuning of the LLM (see configs/finetune_*_stage2.yaml)
+huggingface_hub>=0.23.0
 
 # Retrieval-augmented generation (RAG) layer — medical VQA grounding pipeline.
 # NLI factual-consistency scoring reuses the `transformers` pipeline above (no extra dep).
 faiss-cpu>=1.7.4
 sentence-transformers>=2.6.0
 rank-bm25>=0.2.2
+
+# Optional AstroCLIP vision tower support. Install these before using
+# vision_encoder.type: astroclip:
+#   pip install lightning[extra]==2.3.3 omegaconf fvcore iopath scikit-image
+#   pip install --no-deps git+https://github.com/facebookresearch/dinov2.git@2302b6bf46953431b969155307b9bed152754069
+#   pip install --no-deps git+https://github.com/PolymathicAI/AstroCLIP.git@e129576a16bccd25a2794be21fab34d05c608661

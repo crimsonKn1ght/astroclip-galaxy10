@@ -4,7 +4,7 @@ import torch
 import torch.nn as nn
 
 from .utils import IGNORE_INDEX
-from .vision_encoder import VisionEncoder
+from .vision_encoder import build_vision_encoder
 from .connector import VisionLanguageConnector
 from .language_model import LanguageModel
 
@@ -18,11 +18,7 @@ class VLMForCausalLM(nn.Module):
         lm_cfg = config.get("language_model", {})
         cn_cfg = config.get("connector", {})
 
-        self.vision_encoder = VisionEncoder(
-            model_name=ve_cfg.get("model_name", "openai/clip-vit-large-patch14"),
-            select_layer=ve_cfg.get("select_layer", -2),
-            select_feature=ve_cfg.get("select_feature", "patch"),
-        )
+        self.vision_encoder = build_vision_encoder(ve_cfg)
 
         dtype_str = lm_cfg.get("torch_dtype", "bfloat16")
         torch_dtype = getattr(torch, dtype_str, torch.bfloat16)
