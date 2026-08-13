@@ -5,8 +5,8 @@ images with text, using **AstroLLaVA_convos** (~29.8k real image–caption + Q&A
 NASA APOD / ESO / Hubble). It's a small job (~8–12 GB VRAM), so a single 24 GB
 Ampere-or-newer GPU is plenty.
 
-(A Galaxy10 DECaLS path also ships — `scripts/build_galaxy_trainset.py` +
-`configs/pretrain_astro.yaml` — but that's a classification set with synthesized captions,
+(A Galaxy10 DECaLS path also ships (`scripts/build_galaxy_trainset.py` +
+`configs/pretrain_astro.yaml`), but that's a classification set with synthesized captions,
 useful only as a morphology probe. AstroLLaVA is the recommended training data.)
 
 ## 0. Get the code on GitHub (one time, from your PC)
@@ -18,15 +18,15 @@ git init
 git add .
 git commit -m "astronomy VLM"
 git branch -M main
-git remote add origin https://github.com/<you>/astronomy-vlm.git
+git remote add origin https://github.com/<you>/astroclip-galaxy10.git
 git push -u origin main
 ```
 
 ## 1. Create the pod
 
 - **Template:** "RunPod PyTorch 2.x" (CUDA + PyTorch preinstalled).
-- **GPU:** any Ampere or newer with ≥16 GB — RTX 3090 / 4090 / A40 / A5000. Community
-  Cloud is cheapest (~$0.2–0.4/hr). **Avoid T4 and V100** — training defaults to bf16,
+- **GPU:** any Ampere or newer with ≥16 GB, e.g. RTX 3090 / 4090 / A40 / A5000. Community
+  Cloud is cheapest (~$0.2–0.4/hr). **Avoid T4 and V100**: training defaults to bf16,
   which needs Ampere+.
 - **Network Volume:** create one (e.g. 50 GB) and attach it; it mounts at `/workspace`.
   This is what makes model downloads, the dataset, and your checkpoints survive a pod
@@ -39,8 +39,8 @@ everything lands on the persistent volume:
 
 ```bash
 cd /workspace
-git clone https://github.com/<you>/astronomy-vlm.git
-cd astronomy-vlm
+git clone https://github.com/<you>/astroclip-galaxy10.git
+cd astroclip-galaxy10
 
 # Smoke-test the whole pipeline on 50 samples first (fast, catches setup issues):
 bash scripts/runpod_setup.sh 50
@@ -56,7 +56,7 @@ and builds `datasets/astrollava_llava/{train.json,images/}` (caption pairs **and
 GPT-4 Q&A turns, via `--include-qa`). `runpod_train.sh` runs
 `train.py --config configs/pretrain_astrollava.yaml`.
 
-CLIP and Qwen are public weights — no Hugging Face token needed. (Only set
+CLIP and Qwen are public weights, so no Hugging Face token is needed. (Only set
 `huggingface-cli login` if you later switch to a gated dataset.)
 
 ## 3. Watch it train
@@ -64,7 +64,7 @@ CLIP and Qwen are public weights — no Hugging Face token needed. (Only set
 Loss and learning rate print every 10 steps; checkpoints save every 100 steps to
 `checkpoints/astrollava-stage1/`. Each checkpoint is just the connector (~16 MB:
 `connector.safetensors` + optimizer state + `meta.json`). With the default config
-(3 epochs, effective batch 128) the full run is short — roughly an hour on a 4090.
+(3 epochs, effective batch 128) the full run is short, roughly an hour on a 4090.
 
 If you hit out-of-memory, lower `per_device_batch_size` to 4 in
 `configs/pretrain_astrollava.yaml` and raise `gradient_accumulation_steps` to keep the
@@ -104,10 +104,10 @@ python inference.py --config configs/pretrain_astrollava.yaml \
 
 - This is a **prototype-grade** port: standard CLIP at 224×224 on RGB cutouts. A
   production astronomy VLM would swap in an astronomy vision tower (e.g. AstroCLIP) and
-  handle FITS / dynamic range — that changes the feature dim and **requires retraining
+  handle FITS / dynamic range; that changes the feature dim and **requires retraining
   the connector**, so it's a separate effort.
 - AstroLLaVA captions are human-written (APOD/ESO/Hubble) and the Q&A turns are
-  GPT-4-generated, under CC-BY-SA-4.0 — keep the attribution if you redistribute.
+  GPT-4-generated, under CC-BY-SA-4.0; keep the attribution if you redistribute.
 - To train on your own data instead, emit the same LLaVA JSON shape (see
   `scripts/build_astrollava_trainset.py`) and point `data.train_data_path` /
   `data.image_dir` at it.
