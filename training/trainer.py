@@ -156,7 +156,7 @@ class VLMTrainer:
                                 p.grad is not None
                                 for p in unwrapped.connector.parameters()
                             ), (
-                                "Connector received no gradient before the optimizer step — "
+                                "Connector received no gradient before the optimizer step; "
                                 "the image-embedding merge path is detached from the loss."
                             )
                             if is_lora:
@@ -164,7 +164,7 @@ class VLMTrainer:
                                     p.grad is not None for p in trainable_for_step
                                     if id(p) not in {id(c) for c in unwrapped.connector.parameters()}
                                 ), (
-                                    "No LoRA parameter received gradient — the LLM adapters are "
+                                    "No LoRA parameter received gradient; the LLM adapters are "
                                     "detached from the loss."
                                 )
                             grad_checked = True

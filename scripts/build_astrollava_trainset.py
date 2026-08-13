@@ -1,17 +1,17 @@
 """Build an astronomy training set (LLaVA format) from AstroLLaVA_convos.
 
 ``UniverseTBD/AstroLLaVA_convos`` (CC-BY-SA-4.0) is the training set behind the AstroLLaVA
-paper (arXiv:2504.08583) — ~29.8k real astronomy images (NASA APOD / ESO / Hubble) with a
+paper (arXiv:2504.08583), ~29.8k real astronomy images (NASA APOD / ESO / Hubble) with a
 human-written ``caption`` and a multi-turn ``conversation``. This script materializes the
 images and emits the ``train.json`` + ``images/`` layout that ``data/dataset.py`` /
 ``train.py`` expect.
 
 Two record types are produced:
   * caption pairs (default, always on): human asks to describe, assistant answers with the
-    human-written caption — clean image->text alignment.
+    human-written caption, clean image->text alignment.
   * QA pairs (``--include-qa``): each (human, assistant) turn of the conversation becomes its
     own single-turn record, because this repo's tokenizer (data/conversation.py) keeps only
-    the last turn — so multi-turn convos must be flattened to single turns.
+    the last turn, so multi-turn convos must be flattened to single turns.
 
 The dataset's ``conversation`` is a dict-of-lists ({"from": [...], "value": [...]}) whose
 assistant role is "astrollava"; both are normalized to the repo's
