@@ -1,10 +1,50 @@
 import json
 import os
+import re
 from typing import Optional, Any
 
 import torch
 import torch.nn as nn
 from safetensors.torch import save_file, load_file
+
+_CHECKPOINT_DIR_RE = re.compile(r"^checkpoint-(\d+)$")
+
+
+def resolve_checkpoint_dir(path: str) -> str:
+    """Return a directory that actually contains ``connector.safetensors``.
+
+    Accepts either a checkpoint directory itself (used as-is, so an earlier epoch can still be
+    named explicitly), or a training run's ``output_dir`` holding ``checkpoint-<step>/`` subdirs,
+    in which case the highest step wins.
+
+    Pinning a step number in a config is brittle: it moves with the dataset split size, the
+    records built per image, ``--include-qa``, the batch size and the accumulation steps. It is
+    also easy to write down the *planned* step count (``num_training_steps``, which drives the LR
+    schedule) rather than the final ``global_step`` that is actually saved. Those differ whenever
+    the batch count is not an exact multiple of ``gradient_accumulation_steps``, because Accelerate
+    also syncs gradients on each epoch's last batch.
+    """
+    connector = os.path.join(path, "connector.safetensors")
+    if os.path.isfile(connector):
+        return path
+
+    if not os.path.isdir(path):
+        raise FileNotFoundError(f"Checkpoint path does not exist: {path}")
+
+    candidates = []
+    for name in os.listdir(path):
+        match = _CHECKPOINT_DIR_RE.match(name)
+        if match and os.path.isfile(os.path.join(path, name, "connector.safetensors")):
+            candidates.append((int(match.group(1)), name))
+
+    if not candidates:
+        raise FileNotFoundError(
+            f"{path} holds neither connector.safetensors nor a checkpoint-<step>/ subdirectory "
+            "containing one. Point stage1_checkpoint at a Stage-1 checkpoint directory, or at the "
+            "Stage-1 run's output_dir to use its latest checkpoint."
+        )
+
+    return os.path.join(path, max(candidates)[1])
 
 
 def save_connector_checkpoint(

@@ -127,11 +127,11 @@ vlm/
 ├── vlm_model/
 │   ├── utils.py                    # Constants, helper functions
 │   ├── connector.py                # MLP projection layer (trainable)
-│   ├── vision_encoder.py           # CLIP ViT-L/14 wrapper
+│   ├── vision_encoder.py           # CLIP ViT-L/14 + AstroCLIP wrappers (build_vision_encoder)
 │   ├── language_model.py           # Qwen2.5-1.5B-Instruct wrapper
 │   └── vlm.py                      # Composite VLM model
 ├── data/
-│   ├── image_processing.py         # CLIP image transforms
+│   ├── image_processing.py         # CLIP + AstroCLIP image transforms
 │   ├── conversation.py             # Conversation tokenization + label masking
 │   ├── dataset.py                  # LLaVAPretrainDataset
 │   └── collator.py                 # Batch collation
@@ -463,6 +463,105 @@ SBERT uses `sentence-transformers/all-mpnet-base-v2`.
 The result is directionally good but not solved: Stage-2 is the strongest model in this caption-only
 evaluation, yet 57.85% of scored captions still contain at least one unsupported specific detail.
 
+## Galaxy10 + AstroCLIP: swapping the vision tower
+
+Stage 1 and Stage 2 above both use **standard CLIP**, which was trained on web photographs. Galaxies
+are not web photographs, so the natural question is whether an **astronomy-native** vision tower
+grounds better. [AstroCLIP](https://arxiv.org/abs/2310.03024) is such a model: a DINOv2 ViT trained
+on Legacy Survey galaxy imagery. This part of the repo makes that swap runnable and measurable.
+
+It is a **code path plus an experiment harness, not a released result**: no Galaxy10 weights are
+published, and the table below is the comparison the configs are set up to produce, not numbers
+already obtained.
+
+### What was added
+
+- **`vision_encoder.type: astroclip`** - a second encoder behind the same interface. `vlm_model/vision_encoder.py`
+  now dispatches through `build_vision_encoder(config)`, so CLIP and AstroCLIP are a one-line config change.
+- **`AstroCLIPImageProcessor`** (`data/image_processing.py`) - 144x144 center crop instead of CLIP's
+  224x224, plus `decals_to_rgb()`, the Legacy Survey g/r/z -> RGB arcsinh stretch, for when native
+  flux planes (rather than display PNGs) are available.
+- **`scripts/build_galaxy_trainset.py`** - turns Galaxy10 DECaLS (`matthieulel/galaxy10_decals`,
+  ~17.7k cutouts, 10 morphology classes) into LLaVA-format records: templated descriptions,
+  classification prompts, and balanced open/closed QA.
+- **`scripts/eval_galaxy10_morphology.py`** - scores free-text generations as 10-way
+  classification via an alias table (so "loosely wound spiral" counts as *Unbarred Loose Spiral
+  Galaxies*), emitting accuracy, macro-accuracy, an unknown-rate, and a confusion matrix.
+- **`tests/test_galaxy10_astroclip.py`** - unit tests for the processor, the record builder, and the
+  alias mapper. Run with `python -m unittest discover -s tests -t .`
+
+### The 2x2 comparison
+
+Both towers, both stages, same data and same hyperparameters, so the only variable is the encoder:
+
+| | Stage 1 (connector only) | Stage 2 (connector + LoRA) |
+|---|---|---|
+| **CLIP** baseline | `configs/pretrain_galaxy10_clip_stage1.yaml` | `configs/finetune_galaxy10_clip_stage2.yaml` |
+| **AstroCLIP** | `configs/pretrain_galaxy10_astroclip_stage1.yaml` | `configs/finetune_galaxy10_astroclip_stage2.yaml` |
+
+```bash
+# 1. Build the data once (shared by all four runs)
+python scripts/build_galaxy_trainset.py --output-dir datasets/galaxy10_llava --include-qa
+
+# 2. Train a cell of the matrix
+python train.py --config configs/pretrain_galaxy10_astroclip_stage1.yaml
+
+# 3. Score morphology accuracy on the held-out test split
+python scripts/eval_galaxy10_morphology.py \
+  --config configs/pretrain_galaxy10_astroclip_stage1.yaml \
+  --checkpoint checkpoints/galaxy10-astroclip-stage1/checkpoint-<step> \
+  --image-dir datasets/galaxy10_llava/images \
+  --records-json datasets/galaxy10_llava/test.json \
+  --output-dir galaxy10_eval/astroclip_stage1
+```
+
+> The `stage1_checkpoint` in the two Stage-2 configs points at the Stage-1 **run directory**, and
+> `train.py` loads that run's highest `checkpoint-<step>/` automatically. Name a specific
+> `checkpoint-<step>` instead if you want an earlier epoch. Avoid writing the final step number
+> from memory: it moves with the split size, `--records-per-image`, `--include-qa`, the batch size
+> and the accumulation steps, and it is easy to record the LR schedule's planned
+> `num_training_steps` rather than the `global_step` that actually gets saved. Those two differ
+> whenever the batch count is not an exact multiple of `gradient_accumulation_steps`, since
+> Accelerate also syncs gradients on each epoch's last batch - which is why the Stage-1 astronomy
+> run planned 3,786 steps but saved `checkpoint-3789`.
+
+### Installing AstroCLIP
+
+AstroCLIP is optional and not on PyPI, so it is **not** installed by `pip install -r requirements.txt`.
+The pinned commits are listed at the bottom of `requirements.txt`:
+
+```bash
+pip install lightning[extra]==2.3.3 omegaconf fvcore iopath scikit-image
+pip install --no-deps git+https://github.com/facebookresearch/dinov2.git@2302b6bf
+pip install --no-deps git+https://github.com/PolymathicAI/AstroCLIP.git@e129576a
+```
+
+### Positional embeddings: `backbone_forward`
+
+AstroCLIP's public image forward returns a single cross-attention **pooled** embedding, but the
+connector needs a *sequence* of patch tokens, so this repo taps the frozen DINOv2 backbone before
+that pooling step. There are two ways to do that, and they are not equivalent:
+
+| `backbone_forward` | Path | Positional embeddings |
+|---|---|---|
+| `dinov2` (**default**) | `backbone.forward_features(x)["x_norm_patchtokens"]` | **yes** |
+| `astroclip` | `patch_embed -> blocks -> norm` | no |
+
+The `astroclip` mode reproduces upstream's `ImageHead.forward`
+[verbatim](https://github.com/PolymathicAI/AstroCLIP/blob/main/astroclip/models/astroclip.py) - and
+upstream never adds the positional embeddings on that path. That leaves the token sequence
+**permutation-invariant**: the transformer blocks cannot tell where in the image any patch came
+from. Upstream immediately pools the tokens with cross-attention, which is largely order-insensitive,
+so it costs them little. Here the tokens are handed to an LLM *as a sequence*, and the task is
+morphology - barred vs. edge-on vs. loose spiral is a judgement about **spatial arrangement**.
+Dropping position discards exactly the signal the task depends on.
+
+The default is therefore `dinov2`, which is also the path the backbone was pretrained with (AstroDINO
+is a DINOv2 run, and DINOv2 adds CLS + positional embeddings before the blocks). Set
+`backbone_forward: astroclip` to reproduce the released AstroCLIP embedding space exactly, at the
+cost of spatial information. Both modes return the same `(B, 144, 1024)` shape, so nothing else in
+the stack changes - which is precisely why the difference is easy to miss.
+
 ## Medical RAG Layer (Retrieval-Augmented Grounding)
 
 On top of the frozen VLM, this repo includes an **inference-time retrieval-augmented
@@ -576,11 +675,15 @@ python run_rag.py --config configs/rag_eval_astro.yaml          # GPU
 python run_rag.py --config configs/rag_eval_astro.yaml --synthetic --num_samples 5   # CPU smoke
 ```
 
-What a *production* astronomy port still needs (documented, not done): swapping the CLIP
-vision tower for an astronomy model (e.g. AstroCLIP), which is not a drop-in `CLIPVisionModel`
-and **requires retraining the connector**, plus FITS/dynamic-range image handling in
-`data/image_processing.py`. Standard CLIP on RGB galaxy cutouts is adequate only for the
-prototype.
+Note this RAG path still retrieves with **CLIP** embeddings: `retrieval/encoders.py` builds a
+`CLIPVisionEncoder` directly, so `retrieval.visual_encoder_id` cannot currently select the AstroCLIP
+tower even though the VLM itself can now use it (see
+[Galaxy10 + AstroCLIP](#galaxy10--astroclip-swapping-the-vision-tower)).
+
+What a *production* astronomy port still needs: the vision-tower swap is **done** for the VLM (that
+section) but not for retrieval, and **FITS / dynamic-range image handling** in
+`data/image_processing.py` remains outstanding - `decals_to_rgb()` covers Legacy Survey g/r/z flux
+planes, not general FITS. Standard CLIP on RGB galaxy cutouts is adequate only for the prototype.
 
 ### Known limitations
 - **CLIP 224×224** downsamples fine medical detail (caps both VLM and dense-visual quality);
@@ -593,8 +696,9 @@ prototype.
 
 ## Next Steps
 
-This implementation covers **Stage 1: Feature Alignment** and **Stage 2: Visual Instruction Tuning
-(LoRA)** (see [Stage 2: Visual Instruction Tuning (LoRA)](#stage-2-visual-instruction-tuning-lora)).
+This implementation covers **Stage 1: Feature Alignment**, **Stage 2: Visual Instruction Tuning
+(LoRA)** (see [Stage 2](#stage-2-visual-instruction-tuning-lora)), and an astronomy-native vision
+tower (see [Galaxy10 + AstroCLIP](#galaxy10--astroclip-swapping-the-vision-tower)).
 Further extensions might include:
 
 1. **Full Model Tuning**: Unfreeze all LLM layers (instead of LoRA) for more capacity at higher VRAM cost
@@ -602,6 +706,9 @@ Further extensions might include:
 3. **Higher-Resolution Images**: Support variable image resolutions and dynamic patching
 4. **Multi-Image Support**: Handle multiple images per prompt
 5. **Evaluation**: Add benchmarks (VQA, captioning, visual reasoning tasks)
+6. **AstroCLIP retrieval**: let `retrieval.visual_encoder_id` select the AstroCLIP tower, which
+   `retrieval/encoders.py` currently hardcodes to CLIP
+7. **FITS support**: native FITS / dynamic-range handling in `data/image_processing.py`
 
 ## Troubleshooting
 
@@ -622,7 +729,10 @@ Further extensions might include:
 ## References
 
 - **LLaVA**: [Visual Instruction Tuning](https://arxiv.org/abs/2304.08485)
-- **CLIP**: [Learning Transferable Models for Compositional Vision](https://arxiv.org/abs/2103.14030)
+- **CLIP**: [Learning Transferable Visual Models From Natural Language Supervision](https://arxiv.org/abs/2103.00020)
+- **AstroCLIP**: [A Cross-Modal Foundation Model for Galaxies](https://arxiv.org/abs/2310.03024)
+- **DINOv2**: [Learning Robust Visual Features without Supervision](https://arxiv.org/abs/2304.07193)
+- **LoRA**: [Low-Rank Adaptation of Large Language Models](https://arxiv.org/abs/2106.09685)
 - **Qwen**: [Qwen2.5 Technical Report](https://qwenlm.github.io/blog/qwen2.5/)
 
 ## License
