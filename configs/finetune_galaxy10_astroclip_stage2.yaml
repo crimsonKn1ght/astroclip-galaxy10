@@ -6,6 +6,10 @@ vision_encoder:
   image_size: 144
   num_patches: 144
   feature: patch_tokens
+  # dinov2 = backbone.forward_features(): CLS + positional embeddings, the path the
+  # backbone was pretrained with. astroclip = upstream ImageHead.forward, which omits the
+  # positional embeddings (patch order carries no spatial information).
+  backbone_forward: dinov2
   image_mode: png_rgb
 language_model:
   model_name: Qwen/Qwen2.5-1.5B-Instruct

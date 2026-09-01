@@ -8,6 +8,7 @@ import torch
 from PIL import Image
 
 from data.image_processing import AstroCLIPImageProcessor, decals_to_rgb
+from vlm_model.vision_encoder import BACKBONE_FORWARD_MODES, AstroCLIPVisionEncoder
 from scripts.build_galaxy_trainset import build_records_for_image
 from scripts.eval_galaxy10_morphology import (
     GALAXY10_CLASSES,
@@ -36,6 +37,22 @@ class AstroCLIPImageProcessorTest(unittest.TestCase):
         self.assertEqual(tuple(rgb.shape), (3, 152, 152))
         self.assertGreaterEqual(float(rgb.min()), 0.0)
         self.assertLessEqual(float(rgb.max()), 1.0)
+
+
+class AstroCLIPBackboneForwardTest(unittest.TestCase):
+    """Argument validation runs before the optional AstroCLIP import, so these need no weights."""
+
+    def test_default_mode_keeps_positional_embeddings(self):
+        self.assertEqual(BACKBONE_FORWARD_MODES[0], "dinov2")
+
+    def test_unknown_backbone_forward_is_rejected(self):
+        with self.assertRaises(ValueError) as ctx:
+            AstroCLIPVisionEncoder(backbone_forward="no_such_mode")
+        self.assertIn("backbone_forward", str(ctx.exception))
+
+    def test_unknown_feature_is_rejected(self):
+        with self.assertRaises(ValueError):
+            AstroCLIPVisionEncoder(feature="pooled")
 
 
 class Galaxy10RecordBuilderTest(unittest.TestCase):

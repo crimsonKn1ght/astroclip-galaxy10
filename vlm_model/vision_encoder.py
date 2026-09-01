@@ -47,12 +47,34 @@ class CLIPVisionEncoder(nn.Module):
         return features
 
 
+# How patch tokens are pulled out of the frozen DINOv2 backbone.
+#
+#   "dinov2"    - the backbone's own ``forward_features()``: prepends the CLS token, ADDS THE
+#                 POSITIONAL EMBEDDINGS, runs the blocks, then strips CLS/register tokens off the
+#                 normed output. This is the path the backbone was pretrained with (AstroDINO is a
+#                 DINOv2 run), so each patch token knows where in the image it came from.
+#
+#   "astroclip" - reproduces AstroCLIP's ``ImageHead.forward`` verbatim
+#                 (``patch_embed -> blocks -> norm``). Upstream never adds the positional
+#                 embeddings on this path, so the token sequence is permutation-invariant: the
+#                 blocks cannot tell a spiral arm's position from any other patch's. AstroCLIP
+#                 pools the tokens with cross-attention immediately afterwards, which is largely
+#                 order-insensitive, so it matters much less there than it does here, where the
+#                 tokens are handed to the LLM as a sequence. Kept so the released AstroCLIP
+#                 embedding space can be reproduced exactly.
+#
+# Default is "dinov2": morphology (barred vs. edge-on vs. loose spiral) is a spatial judgement, so
+# dropping position throws away the signal the task depends on.
+BACKBONE_FORWARD_MODES = ("dinov2", "astroclip")
+
+
 class AstroCLIPVisionEncoder(nn.Module):
     """Frozen AstroCLIP image tower that exposes pre-pooling ViT patch tokens.
 
-    AstroCLIP's public image forward returns a single cross-attention pooled embedding.
-    The VLM connector expects a CLIP-like token sequence, so this wrapper reuses the
-    image tower's frozen DINOv2 backbone up to ``patch_embed -> blocks -> norm``.
+    AstroCLIP's public image forward returns a single cross-attention pooled embedding. The VLM
+    connector expects a CLIP-like token sequence, so this wrapper taps the image tower's frozen
+    DINOv2 backbone before that pooling step. ``backbone_forward`` selects how (see
+    ``BACKBONE_FORWARD_MODES``).
     """
 
     def __init__(
@@ -63,12 +85,19 @@ class AstroCLIPVisionEncoder(nn.Module):
         num_patches: int = 144,
         feature: str = "patch_tokens",
         image_mode: str = "png_rgb",
+        backbone_forward: str = "dinov2",
     ):
         super().__init__()
         if feature != "patch_tokens":
             raise ValueError(
                 "AstroCLIPVisionEncoder currently supports feature='patch_tokens' only."
             )
+        if backbone_forward not in BACKBONE_FORWARD_MODES:
+            raise ValueError(
+                f"backbone_forward must be one of {BACKBONE_FORWARD_MODES}, "
+                f"got {backbone_forward!r}."
+            )
+        self.backbone_forward = backbone_forward
 
         self.model_name = model_name
         self.checkpoint_path = self._resolve_checkpoint(checkpoint_path, model_name)
@@ -131,10 +160,17 @@ class AstroCLIPVisionEncoder(nn.Module):
     @torch.no_grad()
     def forward(self, images: torch.Tensor) -> torch.Tensor:
         backbone = self.model.image_encoder.backbone
-        features = backbone.patch_embed(images)
-        for block in backbone.blocks:
-            features = block(features)
-        features = backbone.norm(features)
+
+        if self.backbone_forward == "dinov2":
+            # forward_features() handles CLS + positional embeddings and returns the patch tokens
+            # with CLS/registers already sliced off.
+            features = backbone.forward_features(images)["x_norm_patchtokens"]
+        else:
+            # Verbatim AstroCLIP ImageHead.forward: no CLS, no positional embeddings.
+            features = backbone.patch_embed(images)
+            for block in backbone.blocks:
+                features = block(features)
+            features = backbone.norm(features)
 
         expected = (images.shape[0], self.num_patches, self.hidden_size)
         if tuple(features.shape) != expected:
@@ -165,5 +201,6 @@ def build_vision_encoder(config: dict) -> nn.Module:
             num_patches=config.get("num_patches", 144),
             feature=config.get("feature", "patch_tokens"),
             image_mode=config.get("image_mode", "png_rgb"),
+            backbone_forward=config.get("backbone_forward", "dinov2"),
         )
     raise ValueError(f"Unsupported vision_encoder.type={encoder_type!r}")
