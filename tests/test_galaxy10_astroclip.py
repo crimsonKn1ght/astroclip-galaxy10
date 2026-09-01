@@ -8,6 +8,7 @@ import torch
 from PIL import Image
 
 from data.image_processing import AstroCLIPImageProcessor, decals_to_rgb
+from training.checkpoint import resolve_checkpoint_dir
 from vlm_model.vision_encoder import BACKBONE_FORWARD_MODES, AstroCLIPVisionEncoder
 from scripts.build_galaxy_trainset import build_records_for_image
 from scripts.eval_galaxy10_morphology import (
@@ -74,6 +75,48 @@ class Galaxy10RecordBuilderTest(unittest.TestCase):
         self.assertEqual(records[-1]["record_type"], "qa_closed")
         self.assertEqual(records[-1]["conversations"][1]["value"], "no")
         json.dumps(records)
+
+
+class ResolveCheckpointDirTest(unittest.TestCase):
+    @staticmethod
+    def _make(root: Path, *names: str) -> None:
+        for name in names:
+            (root / name).mkdir(parents=True, exist_ok=True)
+            (root / name / "connector.safetensors").touch()
+
+    def test_checkpoint_dir_is_used_as_is(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make(root, "checkpoint-200")
+            target = str(root / "checkpoint-200")
+            self.assertEqual(resolve_checkpoint_dir(target), target)
+
+    def test_run_dir_resolves_to_highest_step(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Lexicographic ordering would wrongly pick checkpoint-800.
+            self._make(root, "checkpoint-200", "checkpoint-800", "checkpoint-1497")
+            self.assertEqual(
+                resolve_checkpoint_dir(str(root)), str(root / "checkpoint-1497")
+            )
+
+    def test_checkpoint_without_connector_is_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._make(root, "checkpoint-100")
+            (root / "checkpoint-999").mkdir()  # crashed mid-save, no connector
+            self.assertEqual(
+                resolve_checkpoint_dir(str(root)), str(root / "checkpoint-100")
+            )
+
+    def test_empty_run_dir_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(FileNotFoundError):
+                resolve_checkpoint_dir(tmp)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(FileNotFoundError):
+            resolve_checkpoint_dir("/nonexistent/stage1/run")
 
 
 class Galaxy10EvalTest(unittest.TestCase):

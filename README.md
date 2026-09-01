@@ -515,9 +515,15 @@ python scripts/eval_galaxy10_morphology.py \
   --output-dir galaxy10_eval/astroclip_stage1
 ```
 
-> The `stage1_checkpoint` in the two Stage-2 configs is a **placeholder step number**. Point it at
-> whatever `checkpoint-<step>` your Stage-1 run actually finished on; the exact number depends on
-> your split size, batch size, and `--records-per-image`.
+> The `stage1_checkpoint` in the two Stage-2 configs points at the Stage-1 **run directory**, and
+> `train.py` loads that run's highest `checkpoint-<step>/` automatically. Name a specific
+> `checkpoint-<step>` instead if you want an earlier epoch. Avoid writing the final step number
+> from memory: it moves with the split size, `--records-per-image`, `--include-qa`, the batch size
+> and the accumulation steps, and it is easy to record the LR schedule's planned
+> `num_training_steps` rather than the `global_step` that actually gets saved. Those two differ
+> whenever the batch count is not an exact multiple of `gradient_accumulation_steps`, since
+> Accelerate also syncs gradients on each epoch's last batch - which is why the Stage-1 astronomy
+> run planned 3,786 steps but saved `checkpoint-3789`.
 
 ### Installing AstroCLIP
 
